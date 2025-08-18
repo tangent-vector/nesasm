@@ -48,6 +48,160 @@ enum class AddressSpace
 };
 
 class Symbol;
+class Block;
+
+struct Address
+{
+public:
+    Address()
+    {
+    }
+
+    Address(uint64_t offset)
+        : _offset(offset)
+    {
+    }
+
+    Address(Block* block, uint64_t offset = 0)
+        : _block(block)
+        , _offset(offset)
+    {
+    }
+
+    Address(Symbol* symbol);
+
+    Block* getBlock() const { return _block; }
+    uint64_t getOffset() const { return _offset; }
+
+    uint64_t getFinalValue() const;
+
+private:
+    Block* _block = nullptr;
+    uint64_t _offset = 0;
+};
+
+Address operator+(Address left, int64_t right)
+{
+    return Address(left.getBlock(), left.getOffset() + right);
+}
+
+Address operator-(Address left, int64_t right)
+{
+    return Address(left.getBlock(), left.getOffset() - right);
+}
+
+struct ZeroPageAddress
+{
+public:
+    ZeroPageAddress()
+    {
+    }
+
+    explicit ZeroPageAddress(Address const& address)
+        : _baseAddress(address)
+    {
+    }
+
+    explicit ZeroPageAddress(uint64_t offset)
+        : _baseAddress(offset)
+    {
+    }
+
+    explicit ZeroPageAddress(Block* block, uint64_t offset = 0)
+        : _baseAddress(block, offset)
+    {
+    }
+
+    explicit ZeroPageAddress(Symbol* symbol)
+        : _baseAddress(symbol)
+    {
+    }
+
+    Address getBaseAddress() const { return _baseAddress; }
+
+private:
+    Address _baseAddress;
+};
+
+ZeroPageAddress operator+(ZeroPageAddress left, int64_t right)
+{
+    return ZeroPageAddress(left.getBaseAddress() + right);
+}
+
+ZeroPageAddress operator-(ZeroPageAddress left, int64_t right)
+{
+    return ZeroPageAddress(left.getBaseAddress() - right);
+}
+
+template<typename A>
+struct MemoryAt
+{
+public:
+    MemoryAt(A const& address)
+        : _address(address)
+    {
+    }
+
+    A getBaseAddress() const { return _address; }
+
+private:
+    A _address;
+};
+
+template<typename A, typename R>
+struct MemoryAtAddressPlusRegister
+{
+public:
+    MemoryAtAddressPlusRegister(A const& baseAddress)
+        : _baseAddress(baseAddress)
+    {
+    }
+
+    A getBaseAddress() const { return _baseAddress; }
+
+private:
+    A _baseAddress;
+};
+
+enum class XRegisterTag { X };
+static const auto X = XRegisterTag::X;
+
+enum class YRegisterTag { Y };
+static const auto Y = YRegisterTag::Y;
+
+template<typename A, typename R>
+MemoryAtAddressPlusRegister<A, R> operator+(MemoryAt<A> left, R)
+{
+    return MemoryAtAddressPlusRegister<A, R>(left.getBaseAddress());
+}
+
+struct LowByteOf
+{
+public:
+    LowByteOf(Address const& address)
+        : _address(address)
+    {
+    }
+
+    Address getBaseAddress() const { return _address; }
+
+private:
+    Address _address;
+};
+
+struct HighByteOf
+{
+public:
+    HighByteOf(Address const& address)
+        : _address(address)
+    {
+    }
+
+    Address getBaseAddress() const { return _address; }
+
+private:
+    Address _address;
+};
 
 class Block
 {
@@ -83,9 +237,7 @@ public:
         }
     }
 
-    void emitAbsoluteAddress16(Symbol* targetSymbol, int64_t offset = 0);
-
-    void emitAbsoluteAddress16(Block* target, int64_t offset = 0)
+    void emitAbsoluteAddress16(Address const& address)
     {
         auto offsetInDataToWrite = getSize();
         addData(nullptr, sizeof(uint16_t));
@@ -93,12 +245,11 @@ public:
         Fixup fixup;
         fixup.type = Fixup::Type::Absolute16;
         fixup.offsetInDataToWrite = offsetInDataToWrite;
-        fixup.targetBlock = target;
-        fixup.targetOffsetFromBlockStart = offset;
+        fixup.targetAddress = address;
         _fixups.push_back(fixup);
     }
 
-    void emitRelativeAddress8(Block* target, int64_t offset = 0)
+    void emitRelativeAddress8(Address const& address)
     {
         auto offsetInDataToWrite = getSize();
         addData(nullptr, sizeof(uint8_t));
@@ -106,8 +257,44 @@ public:
         Fixup fixup;
         fixup.type = Fixup::Type::Relative8;
         fixup.offsetInDataToWrite = offsetInDataToWrite;
-        fixup.targetBlock = target;
-        fixup.targetOffsetFromBlockStart = offset;
+        fixup.targetAddress = address;
+        _fixups.push_back(fixup);
+    }
+
+    void emitAbsoluteZeroPageAddress8(ZeroPageAddress const& address)
+    {
+        auto offsetInDataToWrite = getSize();
+        addData(nullptr, sizeof(uint8_t));
+
+        Fixup fixup;
+        fixup.type = Fixup::Type::AbsoluteZeroPage8;
+        fixup.offsetInDataToWrite = offsetInDataToWrite;
+        fixup.targetAddress = address.getBaseAddress();
+        _fixups.push_back(fixup);
+    }
+
+
+    void emitImmediateValue8(LowByteOf const& value)
+    {
+        auto offsetInDataToWrite = getSize();
+        addData(nullptr, sizeof(uint8_t));
+
+        Fixup fixup;
+        fixup.type = Fixup::Type::AbsoluteLowByte8;
+        fixup.offsetInDataToWrite = offsetInDataToWrite;
+        fixup.targetAddress = value.getBaseAddress();
+        _fixups.push_back(fixup);
+    }
+
+    void emitImmediateValue8(HighByteOf const& value)
+    {
+        auto offsetInDataToWrite = getSize();
+        addData(nullptr, sizeof(uint8_t));
+
+        Fixup fixup;
+        fixup.type = Fixup::Type::AbsoluteHighByte8;
+        fixup.offsetInDataToWrite = offsetInDataToWrite;
+        fixup.targetAddress = value.getBaseAddress();
         _fixups.push_back(fixup);
     }
 
@@ -131,13 +318,15 @@ private:
         enum class Type
         {
             Absolute16,
+            AbsoluteZeroPage8,
+            AbsoluteLowByte8,
+            AbsoluteHighByte8,
             Relative8,
         };
 
         Type type;
         uint64_t offsetInDataToWrite;
-        Block* targetBlock;
-        int64_t targetOffsetFromBlockStart;
+        Address targetAddress;
     };
 
     std::vector<Fixup> _fixups;
@@ -187,22 +376,54 @@ public:
         addData(&value, sizeof(value));
     }
 
-
-    void emitAbsoluteAddress16(Symbol* target, int64_t offset = 0)
+    void emitUInt8(uint8_t value)
     {
-        getLastBlock()->emitAbsoluteAddress16(target, offset);
+        addData(&value, sizeof(value));
     }
 
-    void emitAbsoluteAddress16(Block* target, int64_t offset = 0)
+    void emitUInt16(uint64_t value)
     {
-        getLastBlock()->emitAbsoluteAddress16(target, offset);
+        assert(uint16_t(value) == value);
+
+        emitUInt8(uint8_t(value & 0xFF));
+        emitUInt8(uint8_t((value >> 8) & 0xFF));
     }
 
-    void emitRelativeAddress8(Block* target, int64_t offset = 0)
+    void emitOpcode(uint8_t opcode)
     {
-        getLastBlock()->emitRelativeAddress8(target, offset);
+        emitUInt8(opcode);
     }
 
+    void emitImmediateValue8(uint8_t value)
+    {
+        emitUInt8(value);
+    }
+
+
+    void emitAbsoluteAddress16(Address const& address)
+    {
+        getLastBlock()->emitAbsoluteAddress16(address);
+    }
+
+    void emitRelativeAddress8(Address const& address)
+    {
+        getLastBlock()->emitRelativeAddress8(address);
+    }
+
+    void emitAbsoluteZeroPageAddress8(ZeroPageAddress const& value)
+    {
+        getLastBlock()->emitAbsoluteZeroPageAddress8(value);
+    }
+
+    void emitImmediateValue8(LowByteOf const& value)
+    {
+        getLastBlock()->emitImmediateValue8(value);
+    }
+
+    void emitImmediateValue8(HighByteOf const& value)
+    {
+        getLastBlock()->emitImmediateValue8(value);
+    }
     void writeTo(FILE* stream)
     {
         for (auto item : _blocks)
@@ -252,9 +473,17 @@ private:
     uint64_t _address = ~uint64_t(0);
 };
 
-void Block::emitAbsoluteAddress16(Symbol* targetSymbol, int64_t offset)
+Address::Address(Symbol* symbol)
+    : Address(symbol->getFirstBlock())
+{ }
+
+uint64_t Address::getFinalValue() const
 {
-    emitAbsoluteAddress16(targetSymbol->getFirstBlock(), offset);
+    uint64_t value = 0;
+    if (_block)
+        value += _block->getAddress();
+    value += _offset;
+    return value;
 }
 
 void Block::writeTo(FILE* stream)
@@ -281,13 +510,35 @@ void Block::_applyFixup(Fixup const& fixup)
     uint64_t blockAbsoluteAddress = getAddress();
     uint64_t addressValAbsoluteAddress = blockAbsoluteAddress + addressValOffsetInBlock;
 
-    uint64_t targetAbsoluteAddress = fixup.targetBlock->getAddress()
-        + fixup.targetOffsetFromBlockStart;
+    uint64_t targetAbsoluteAddress = fixup.targetAddress.getFinalValue();
 
     switch (fixup.type)
     {
     default:
         throw 99;
+
+    case Fixup::Type::AbsoluteLowByte8:
+    {
+        auto value = uint8_t(targetAbsoluteAddress & 0xFF);
+        addressValDataPtr[0] = value;
+    }
+    break;
+
+    case Fixup::Type::AbsoluteZeroPage8:
+    {
+        auto value = uint8_t(targetAbsoluteAddress & 0xFF);
+        assert(value == targetAbsoluteAddress);
+        addressValDataPtr[0] = value;
+    }
+    break;
+
+
+    case Fixup::Type::AbsoluteHighByte8:
+    {
+        auto value = uint8_t((targetAbsoluteAddress >> 8) & 0xFF);
+        addressValDataPtr[0] = value;
+    }
+    break;
 
     case Fixup::Type::Relative8:
     {
@@ -317,19 +568,6 @@ void Block::_applyFixup(Fixup const& fixup)
     }
 }
 
-struct AbsoluteAddress
-{
-public:
-    AbsoluteAddress(uint16_t value)
-        : _value(value)
-    {
-    }
-
-    uint16_t getValue() { return _value; }
-
-private:
-    uint16_t _value;
-};
 
 static const uint8_t PPU_CTRL_NAMETABLE_ADDRESS_MASK = 0x03;
 static const uint8_t PPU_CTRL_NAMETABLE_ADDRESS_0x2000 = 0x00;
@@ -377,43 +615,62 @@ static const uint8_t PPU_STATUS_SPRITE_OVERFLOW_FLAG = 0x20;
 static const uint8_t PPU_STATUS_SPRITE_ZERO_HIT_FLAG = 0x40;
 static const uint8_t PPU_STATUS_VBLANK_FLAG = 0x80;
 
-static const auto PPU_CTRL = AbsoluteAddress(0x2000);
-static const auto PPU_MASK = AbsoluteAddress(0x2001);
-static const auto PPU_STATUS = AbsoluteAddress(0x2002);
-static const auto PPU_SCROLL = AbsoluteAddress(0x2005);
-static const auto PPU_ADDR = AbsoluteAddress(0x2006);
-static const auto PPU_DATA = AbsoluteAddress(0x2007);
+static const auto PPU_CTRL = Address(0x2000);
+static const auto PPU_MASK = Address(0x2001);
+static const auto PPU_STATUS = Address(0x2002);
+static const auto PPU_SCROLL = Address(0x2005);
+static const auto PPU_ADDR = Address(0x2006);
+static const auto PPU_DATA = Address(0x2007);
 
-static const auto OAM_ADDR = AbsoluteAddress(0x2003);
-static const auto OAM_DATA = AbsoluteAddress(0x2004);
-static const auto OAM_DMA = AbsoluteAddress(0x4014);
+static const auto OAM_ADDR = Address(0x2003);
+static const auto OAM_DATA = Address(0x2004);
+static const auto OAM_DMA = Address(0x4014);
 
-static const auto APU_4000 = AbsoluteAddress(0x4000);
-static const auto APU_4002 = AbsoluteAddress(0x4002);
-static const auto APU_4003 = AbsoluteAddress(0x4003);
-static const auto APU_4015 = AbsoluteAddress(0x4015);
+static const auto APU_4000 = Address(0x4000);
+static const auto APU_4002 = Address(0x4002);
+static const auto APU_4003 = Address(0x4003);
+static const auto APU_4015 = Address(0x4015);
 
-enum class XRegisterTag { X };
-static const auto X = XRegisterTag::X;
 
-struct AbsoluteAddressPlusX
+template<typename RegisterTag>
+struct AddressPlusRegister
 {
 public:
-    AbsoluteAddressPlusX(AbsoluteAddress address)
-        : _address(address)
+    explicit AddressPlusRegister(Address baseAddress)
+        : _baseAddress(baseAddress)
     {
     }
 
-    AbsoluteAddress getAddress() { return _address; }
+    Address getBaseAddress() const { return _baseAddress; }
 
 private:
-    AbsoluteAddress _address;
+    Address _baseAddress;
 };
 
-AbsoluteAddressPlusX operator+(AbsoluteAddress left, XRegisterTag right)
+AddressPlusRegister<XRegisterTag> operator+(Address left, XRegisterTag right)
 {
-    return AbsoluteAddressPlusX(left);
+    return AddressPlusRegister<XRegisterTag>(left);
 }
+
+AddressPlusRegister<YRegisterTag> operator+(Address left, YRegisterTag right)
+{
+    return AddressPlusRegister<YRegisterTag>(left);
+}
+
+template<typename T>
+AddressPlusRegister<T> operator+(AddressPlusRegister<T> left, int64_t right)
+{
+    return AddressPlusRegister<T>(left.getBaseAddress() + right);
+}
+
+template<typename T>
+AddressPlusRegister<T> operator-(AddressPlusRegister<T> left, int64_t right)
+{
+    return AddressPlusRegister<T>(left.getBaseAddress() - right);
+}
+
+using AddressPlusX = AddressPlusRegister<XRegisterTag>;
+using AddressPlusY = AddressPlusRegister<YRegisterTag>;
 
 class Function : public Symbol
 {
@@ -428,56 +685,30 @@ public:
         return addBlock();
     }
 
-    void emitUInt8(uint8_t value)
-    {
-        addData(&value, sizeof(value));
-    }
-
-    void emitUInt16(uint64_t value)
-    {
-        assert(uint16_t(value) == value);
-
-        emitUInt8(uint8_t(value & 0xFF));
-        emitUInt8(uint8_t((value >> 8) & 0xFF));
-    }
-
     void emitOpcode(uint8_t opcode)
     {
         emitUInt8(opcode);
     }
 
-    void emitImmediateValue8(uint8_t value)
-    {
-        emitUInt8(value);
-    }
-
-    void emitAbsoluteAddress16(Block* block, int64_t offset = 0)
-    {
-        Symbol::emitAbsoluteAddress16(block, offset);
-    }
-
-    void emitAbsoluteAddress16(Symbol* symbol, int64_t offset = 0)
-    {
-        Symbol::emitAbsoluteAddress16(symbol, offset);
-    }
-
-    void emitAbsoluteAddress16(AbsoluteAddress address, int64_t offset = 0)
+    /*
+    void emitAbsoluteAddress16(Address address, int64_t offset = 0)
     {
         uint64_t value = address.getValue() + offset;
         emitUInt16(value);
     }
 
-    void emitAbsoluteAddress16(AbsoluteAddressPlusX operand, int64_t offset = 0)
+    void emitAbsoluteAddress16(AddressPlusX operand, int64_t offset = 0)
     {
         emitAbsoluteAddress16(operand.getAddress(), offset);
     }
+    */
 
     void emitRTI()
     {
         emitOpcode(0x40);
     }
 
-    void emitBIT(AbsoluteAddress address)
+    void emitBIT(Address const& address)
     {
         emitOpcode(0x2C);
         emitAbsoluteAddress16(address);
@@ -517,29 +748,37 @@ public:
         emitImmediateValue8(value);
     }
 
+    void emitLDY(uint8_t value)
+    {
+        emitOpcode(0xA0);
+        emitImmediateValue8(value);
+    }
+
     void emitTXS()
     {
         emitOpcode(0x9A);
     }
 
-    void emitINX()
+    void emitSTA(ZeroPageAddress const& destination)
     {
-        emitOpcode(0xE8);
+        emitOpcode(0x85);
+        emitAbsoluteZeroPageAddress8(destination);
     }
 
-    void emitSTA(AbsoluteAddress destinationAddress)
+
+    void emitSTA(Address const& destination)
     {
         emitOpcode(0x8D);
-        emitAbsoluteAddress16(destinationAddress);
+        emitAbsoluteAddress16(destination);
     }
 
-    void emitSTA(AbsoluteAddressPlusX destinationAddress)
+    void emitSTA(AddressPlusX const& destination)
     {
         emitOpcode(0x9D);
-        emitAbsoluteAddress16(destinationAddress);
+        emitAbsoluteAddress16(destination.getBaseAddress());
     }
 
-    void emitSTX(AbsoluteAddress address)
+    void emitSTX(Address const& address)
     {
         emitOpcode(0x8E);
         emitAbsoluteAddress16(address);
@@ -556,15 +795,54 @@ public:
         emitImmediateValue8(value);
     }
 
-    void emitLDA(Symbol* symbol, XRegisterTag, int64_t offset = 0)
+    void emitLDA(LowByteOf const& value)
+    {
+        emitOpcode(0xA9);
+        emitImmediateValue8(value);
+    }
+
+    void emitLDA(HighByteOf const& value)
+    {
+        emitOpcode(0xA9);
+        emitImmediateValue8(value);
+    }
+
+    void emitLDA(AddressPlusX const& sourceAddress)
     {
         emitOpcode(0xBD);
-        emitAbsoluteAddress16(symbol, offset);
+        emitAbsoluteAddress16(sourceAddress.getBaseAddress());
+    }
+
+    void emitLDA(MemoryAtAddressPlusRegister<ZeroPageAddress, YRegisterTag> const& sourceAddress)
+    {
+        emitOpcode(0xB1);
+        emitAbsoluteZeroPageAddress8(sourceAddress.getBaseAddress());
+    }
+
+    void emitINC(ZeroPageAddress address)
+    {
+        emitOpcode(0xE6);
+        emitAbsoluteZeroPageAddress8(address);
+    }
+
+    void emitINX()
+    {
+        emitOpcode(0xE8);
+    }
+
+    void emitINY()
+    {
+        emitOpcode(0xC8);
     }
 
     void emitDEX()
     {
         emitOpcode(0xCA);
+    }
+
+    void emitDEY()
+    {
+        emitOpcode(0x88);
     }
 
 private:
@@ -1256,14 +1534,14 @@ void emitPaletteInit(Function* f)
     uint8_t initialPalette[kPaletteBytes] =
     {
         0x0F, 0x00, 0x10, 0x20,
-        0x0F, 0x00, 0x10, 0x20,
-        0x0F, 0x00, 0x10, 0x20,
-        0x0F, 0x00, 0x10, 0x20,
+        0x06, 0x16, 0x26, 0x36,
+        0x0A, 0x1A, 0x2A, 0x3A,
+        0x01, 0x11, 0x21, 0x31,
 
         0x0F, 0x00, 0x10, 0x20,
-        0x0F, 0x00, 0x10, 0x20,
-        0x0F, 0x00, 0x10, 0x20,
-        0x0F, 0x00, 0x10, 0x20,
+        0x06, 0x16, 0x26, 0x36,
+        0x0A, 0x1A, 0x2A, 0x3A,
+        0x01, 0x11, 0x21, 0x31,
     };
     //
     // The loop below is going to traverse through our
@@ -1305,7 +1583,7 @@ void emitPaletteInit(Function* f)
     f->emitLDX((uint8_t)kPaletteBytes);
 
     auto loop = f->emitLabel();
-    f->emitLDA(paletteData, X, -1);
+    f->emitLDA(Address(paletteData) + X - 1);
     f->emitSTA(PPU_DATA);
     f->emitDEX();
     f->emitBNE(loop);
@@ -1327,17 +1605,82 @@ void emitBackgroundInit(Function* f)
     //
     emitPaletteInit(f);
 
+    //
+    // The setup to write the name table and attribute
+    // table memory should be comparable to what we did
+    // for the palette...
+    //
+    // The big differences here are that (1) we have more
+    // than 256 bytes to copy, and (2) we stored the data
+    // in the order it is expected, rather than in reverse
+    // order...
+    //
+    // First things first, we'll treat this as a nested
+    // loop using both X and Y, where we do 4 iterations
+    // of X and 256 of Y, to get a total of 1024 iterations.
+    //
+
+
+    // Begin writing to PPU nametable 0 (which is followed
+    // by attribute table 0).
+    //
+    f->emitLDA(0x20);
+    f->emitSTA(PPU_ADDR);
+    f->emitLDA(0x00);
+    f->emitSTA(PPU_ADDR);
+
+    {
+        auto tmpPtr = ZeroPageAddress( zeroPageRAM->addSymbol("tmpPtr") );
+        f->emitLDA(LowByteOf(nameTable));
+        f->emitSTA(tmpPtr);
+        f->emitLDA(HighByteOf(nameTable));
+        f->emitSTA(tmpPtr + 1);
+
+
+        f->emitLDX(4);
+        auto outerLoop = f->emitLabel();
+
+        {
+            f->emitLDY(0);
+            auto innerLoop = f->emitLabel();
+
+            f->emitLDA(MemoryAt(tmpPtr) + Y);
+            f->emitSTA(PPU_DATA);
+
+            f->emitINY();
+            f->emitBNE(innerLoop);
+        }
+
+        // After we've read 256 values from the `tmpPtr`,
+        // we need to increment it to the next 256-byte
+        // page.
+        //
+        f->emitINC(tmpPtr + 1);
+
+        f->emitDEX();
+        f->emitBNE(outerLoop);
+    }
+
+
+
+
+    //
+    // TODO: once we've initialized that memory, we should
+    // in theory be able to toggle the PPU status so that
+    // it starts displaying that stuff...
+    //
+
 }
 
 int main(int argc, char** argv)
 {
     createBasicSectionsAndSegments();
 
+    createNameTable();
+
     createInterruptHandlers();
 
     fillInPatternTables();
-
-    createNameTable();
 
     createHeaderSection();
 
