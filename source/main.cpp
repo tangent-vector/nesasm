@@ -5,16 +5,18 @@
 // the "assembler" application.
 //
 
+#include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 
+#include <string>
 #include <vector>
 
 namespace INESFileFormat
 {
     static const size_t kPRGChunkSize = 16 * 1024;
-    static const size_t kCHRChunkSize = 16 * 1024;
+    static const size_t kCHRChunkSize = 8 * 1024;
 
     /// Header for an iNES-format file.
     struct Header
@@ -81,9 +83,9 @@ public:
         }
     }
 
-    void emitAbsoluteAddress16(Symbol* targetSymbol);
+    void emitAbsoluteAddress16(Symbol* targetSymbol, int64_t offset = 0);
 
-    void emitAbsoluteAddress16(Block* target)
+    void emitAbsoluteAddress16(Block* target, int64_t offset = 0)
     {
         auto offsetInDataToWrite = getSize();
         addData(nullptr, sizeof(uint16_t));
@@ -92,10 +94,11 @@ public:
         fixup.type = Fixup::Type::Absolute16;
         fixup.offsetInDataToWrite = offsetInDataToWrite;
         fixup.targetBlock = target;
+        fixup.targetOffsetFromBlockStart = offset;
         _fixups.push_back(fixup);
     }
 
-    void emitRelativeAddress8(Block* target)
+    void emitRelativeAddress8(Block* target, int64_t offset = 0)
     {
         auto offsetInDataToWrite = getSize();
         addData(nullptr, sizeof(uint8_t));
@@ -104,6 +107,7 @@ public:
         fixup.type = Fixup::Type::Relative8;
         fixup.offsetInDataToWrite = offsetInDataToWrite;
         fixup.targetBlock = target;
+        fixup.targetOffsetFromBlockStart = offset;
         _fixups.push_back(fixup);
     }
 
@@ -133,6 +137,7 @@ private:
         Type type;
         uint64_t offsetInDataToWrite;
         Block* targetBlock;
+        int64_t targetOffsetFromBlockStart;
     };
 
     std::vector<Fixup> _fixups;
@@ -145,6 +150,11 @@ private:
 class Symbol
 {
 public:
+    Symbol(std::string const& name)
+        : _name(name)
+    {
+    }
+
     size_t getSize()
     {
         size_t size = 0;
@@ -170,19 +180,27 @@ public:
         getLastBlock()->addData(data, size);
     }
 
-    void emitAbsoluteAddress16(Symbol* target)
+
+    template<typename T>
+    void addData(T const& value)
     {
-        getLastBlock()->emitAbsoluteAddress16(target);
+        addData(&value, sizeof(value));
     }
 
-    void emitAbsoluteAddress16(Block* target)
+
+    void emitAbsoluteAddress16(Symbol* target, int64_t offset = 0)
     {
-        getLastBlock()->emitAbsoluteAddress16(target);
+        getLastBlock()->emitAbsoluteAddress16(target, offset);
     }
 
-    void emitRelativeAddress8(Block* target)
+    void emitAbsoluteAddress16(Block* target, int64_t offset = 0)
     {
-        getLastBlock()->emitRelativeAddress8(target);
+        getLastBlock()->emitAbsoluteAddress16(target, offset);
+    }
+
+    void emitRelativeAddress8(Block* target, int64_t offset = 0)
+    {
+        getLastBlock()->emitRelativeAddress8(target, offset);
     }
 
     void writeTo(FILE* stream)
@@ -229,13 +247,14 @@ public:
     }
 
 private:
+    std::string _name;
     std::vector<Block*> _blocks;
     uint64_t _address = ~uint64_t(0);
 };
 
-void Block::emitAbsoluteAddress16(Symbol* targetSymbol)
+void Block::emitAbsoluteAddress16(Symbol* targetSymbol, int64_t offset)
 {
-    emitAbsoluteAddress16(targetSymbol->getFirstBlock());
+    emitAbsoluteAddress16(targetSymbol->getFirstBlock(), offset);
 }
 
 void Block::writeTo(FILE* stream)
@@ -262,7 +281,8 @@ void Block::_applyFixup(Fixup const& fixup)
     uint64_t blockAbsoluteAddress = getAddress();
     uint64_t addressValAbsoluteAddress = blockAbsoluteAddress + addressValOffsetInBlock;
 
-    uint64_t targetAbsoluteAddress = fixup.targetBlock->getAddress();
+    uint64_t targetAbsoluteAddress = fixup.targetBlock->getAddress()
+        + fixup.targetOffsetFromBlockStart;
 
     switch (fixup.type)
     {
@@ -311,9 +331,62 @@ private:
     uint16_t _value;
 };
 
+static const uint8_t PPU_CTRL_NAMETABLE_ADDRESS_MASK = 0x03;
+static const uint8_t PPU_CTRL_NAMETABLE_ADDRESS_0x2000 = 0x00;
+static const uint8_t PPU_CTRL_NAMETABLE_ADDRESS_0x2400 = 0x01;
+static const uint8_t PPU_CTRL_NAMETABLE_ADDRESS_0x2800 = 0x02;
+static const uint8_t PPU_CTRL_NAMETABLE_ADDRESS_0x2C00 = 0x03;
+
+static const uint8_t PPU_CONTROL_VRAM_ADDRESS_INCREMENT_MODE = 0x04;
+static const uint8_t PPU_CONTROL_VRAM_ADDRESS_INCREMENT_H = 0x00;
+static const uint8_t PPU_CONTROL_VRAM_ADDRESS_INCREMENT_V = 0x04;
+
+static const uint8_t PPU_CONTROL_SPRITE_TABLE_ADDRESS_MASK = 0x08;
+static const uint8_t PPU_CONTROL_SPRITE_TABLE_ADDRESS_0x0000 = 0x00;
+static const uint8_t PPU_CONTROL_SPRITE_TABLE_ADDRESS_0x1000 = 0x08;
+
+static const uint8_t PPU_CONTROL_BACKGROUND_PATTERN_TABLE_ADDRESS_MASK = 0x10;
+static const uint8_t PPU_CONTROL_BACKGROUND_PATTERN_TABLE_ADDRESS_0x0000 = 0x00;
+static const uint8_t PPU_CONTROL_BACKGROUND_PATTERN_TABLE_ADDRESS_0x1000 = 0x10;
+
+static const uint8_t PPU_CONTROL_SPRITE_SIZE_MODE_MASK = 0x20;
+static const uint8_t PPU_CONTROL_SPRITE_SIZE_MODE_8x8 = 0x00;
+static const uint8_t PPU_CONTROL_SPRITE_SIZE_MODE_8x16 = 0x20;
+
+static const uint8_t PPU_CONTROL_VBLANK_NMI_MODE_MASK = 0x80;
+static const uint8_t PPU_CONTROL_VBLANK_NMI_MODE_DISABLED = 0x00;
+static const uint8_t PPU_CONTROL_VBLANK_NMI_MODE_ENABLED = 0x80;
+
+static const uint8_t PPU_MASK_SHOW_BACKGROUND_IN_LEFTMOST_8_PIXELS_MASK = 0x02;
+static const uint8_t PPU_MASK_SHOW_BACKGROUND_IN_LEFTMOST_8_PIXELS_DISABLED = 0x00;
+static const uint8_t PPU_MASK_SHOW_BACKGROUND_IN_LEFTMOST_8_PIXELS_ENABLED = 0x02;
+
+static const uint8_t PPU_MASK_SHOW_SPRITES_IN_LEFTMOST_8_PIXELS_MASK = 0x04;
+static const uint8_t PPU_MASK_SHOW_SPRITES_IN_LEFTMOST_8_PIXELS_DISABLED = 0x00;
+static const uint8_t PPU_MASK_SHOW_SPRITES_IN_LEFTMOST_8_PIXELS_ENABLED = 0x04;
+
+static const uint8_t PPU_MASK_BACKGROUND_LAYER_MASK = 0x08;
+static const uint8_t PPU_MASK_BACKGROUND_LAYER_DISABLED = 0x00;
+static const uint8_t PPU_MASK_BACKGROUND_LAYER_ENABLED = 0x08;
+
+static const uint8_t PPU_MASK_SPRITE_LAYER_MASK = 0x10;
+static const uint8_t PPU_MASK_SPRITE_LAYER_DISABLED = 0x00;
+static const uint8_t PPU_MASK_SPRITE_LAYER_ENABLED = 0x10;
+
+static const uint8_t PPU_STATUS_SPRITE_OVERFLOW_FLAG = 0x20;
+static const uint8_t PPU_STATUS_SPRITE_ZERO_HIT_FLAG = 0x40;
+static const uint8_t PPU_STATUS_VBLANK_FLAG = 0x80;
+
 static const auto PPU_CTRL = AbsoluteAddress(0x2000);
 static const auto PPU_MASK = AbsoluteAddress(0x2001);
 static const auto PPU_STATUS = AbsoluteAddress(0x2002);
+static const auto PPU_SCROLL = AbsoluteAddress(0x2005);
+static const auto PPU_ADDR = AbsoluteAddress(0x2006);
+static const auto PPU_DATA = AbsoluteAddress(0x2007);
+
+static const auto OAM_ADDR = AbsoluteAddress(0x2003);
+static const auto OAM_DATA = AbsoluteAddress(0x2004);
+static const auto OAM_DMA = AbsoluteAddress(0x4014);
 
 static const auto APU_4000 = AbsoluteAddress(0x4000);
 static const auto APU_4002 = AbsoluteAddress(0x4002);
@@ -345,6 +418,11 @@ AbsoluteAddressPlusX operator+(AbsoluteAddress left, XRegisterTag right)
 class Function : public Symbol
 {
 public:
+    Function(std::string const& name)
+        : Symbol(name)
+    {
+    }
+
     Block* emitLabel()
     {
         return addBlock();
@@ -355,8 +433,10 @@ public:
         addData(&value, sizeof(value));
     }
 
-    void emitUInt16(uint16_t value)
+    void emitUInt16(uint64_t value)
     {
+        assert(uint16_t(value) == value);
+
         emitUInt8(uint8_t(value & 0xFF));
         emitUInt8(uint8_t((value >> 8) & 0xFF));
     }
@@ -371,25 +451,25 @@ public:
         emitUInt8(value);
     }
 
-    void emitAbsoluteAddress16(Block* block)
+    void emitAbsoluteAddress16(Block* block, int64_t offset = 0)
     {
-        Symbol::emitAbsoluteAddress16(block);
+        Symbol::emitAbsoluteAddress16(block, offset);
     }
 
-    void emitAbsoluteAddress16(Symbol* symbol)
+    void emitAbsoluteAddress16(Symbol* symbol, int64_t offset = 0)
     {
-        Symbol::emitAbsoluteAddress16(symbol);
+        Symbol::emitAbsoluteAddress16(symbol, offset);
     }
 
-    void emitAbsoluteAddress16(AbsoluteAddress address)
+    void emitAbsoluteAddress16(AbsoluteAddress address, int64_t offset = 0)
     {
-        uint16_t value = address.getValue();
+        uint64_t value = address.getValue() + offset;
         emitUInt16(value);
     }
 
-    void emitAbsoluteAddress16(AbsoluteAddressPlusX operand)
+    void emitAbsoluteAddress16(AbsoluteAddressPlusX operand, int64_t offset = 0)
     {
-        emitAbsoluteAddress16(operand.getAddress());
+        emitAbsoluteAddress16(operand.getAddress(), offset);
     }
 
     void emitRTI()
@@ -476,6 +556,17 @@ public:
         emitImmediateValue8(value);
     }
 
+    void emitLDA(Symbol* symbol, XRegisterTag, int64_t offset = 0)
+    {
+        emitOpcode(0xBD);
+        emitAbsoluteAddress16(symbol, offset);
+    }
+
+    void emitDEX()
+    {
+        emitOpcode(0xCA);
+    }
+
 private:
 };
 
@@ -486,10 +577,13 @@ private:
 class Segment
 {
 public:
-    Segment(AddressSpace addressSpace,
+    Segment(
+        std::string const& name,
+        AddressSpace addressSpace,
         uint64_t baseAddressOnLoad,
         uint64_t size)
-        : _addressSpace(addressSpace)
+        : _name(name)
+        , _addressSpace(addressSpace)
         , _baseAddressOnLoad(baseAddressOnLoad)
         , _size(size)
     {}
@@ -504,30 +598,32 @@ public:
         _symbols.push_back(symbol);
     }
 
-    Symbol* addSymbol()
+    Symbol* addSymbol(std::string const& name)
     {
-        Symbol* symbol = new Symbol();
+        Symbol* symbol = new Symbol(name);
         addSymbol(symbol);
         return symbol;
     }
 
-    void addData(void const* data, size_t size)
+    void addData(std::string const& name, void const* data, size_t size)
     {
-        auto symbol = addSymbol();
+        auto symbol = addSymbol(name);
         symbol->addData(data, size);
     }
 
     template<typename T>
-    void addData(T const& value)
+    void addData(std::string const& name, T const& value)
     {
-        addData(&value, sizeof(value));
+        addData(name, &value, sizeof(value));
     }
 
+#if 0
     void emitAbsoluteAddress16(Symbol* target)
     {
         auto symbol = addSymbol();
         symbol->emitAbsoluteAddress16(target);
     }
+#endif
 
     void writeTo(FILE* stream)
     {
@@ -555,6 +651,7 @@ public:
     }
 
 private:
+    std::string _name;
     AddressSpace _addressSpace;
     uint64_t _baseAddressOnLoad;
     uint64_t _size;
@@ -569,8 +666,10 @@ class Section
 {
 public:
     Section(
+        std::string const& name,
         size_t sizeGranularity)
-        : _sizeGranularity(sizeGranularity)
+        : _name(name)
+        , _sizeGranularity(sizeGranularity)
     {
     }
 
@@ -585,11 +684,12 @@ public:
     }
 
     Segment* addSegment(
+        std::string const& name,
         AddressSpace addressSpace,
         uint16_t baseAddressOnLoad,
         uint16_t size)
     {
-        Segment* segment = new Segment(addressSpace, baseAddressOnLoad, size);
+        Segment* segment = new Segment(name, addressSpace, baseAddressOnLoad, size);
         addSegment(segment);
         return segment;
     }
@@ -631,6 +731,7 @@ private:
 
     }
 
+    std::string _name;
     size_t _sizeGranularity = 1;
     std::vector<Segment*> _segments;
 };
@@ -641,9 +742,11 @@ public:
     Builder()
     {}
 
-    Section* addFileSection(size_t sizeGranularity)
+    Section* addFileSection(
+        std::string const& name,
+        size_t sizeGranularity)
     {
-        Section* section = new Section(sizeGranularity);
+        Section* section = new Section(name, sizeGranularity);
         addFileSection(section);
         return section;
     }
@@ -654,11 +757,12 @@ public:
     }
 
     Segment* addRAMSegment(
+        std::string const& name,
         AddressSpace addressSpace,
         uint16_t baseAddressOnLoad,
         uint16_t size)
     {
-        Segment* segment = new Segment(addressSpace, baseAddressOnLoad, size);
+        Segment* segment = new Segment(name, addressSpace, baseAddressOnLoad, size);
         addRAMSegment(segment);
         return segment;
     }
@@ -696,12 +800,13 @@ Segment* stackRAM = nullptr;
 Segment* mainRAM = nullptr;
 Segment* mainProgramROM = nullptr;
 struct {
-    Segment* nmi = nullptr;
-    Segment* reset = nullptr;
-    Segment* irq = nullptr;
+    Segment* segment = nullptr;
+
+    Symbol* nmi = nullptr;
+    Symbol* reset = nullptr;
+    Symbol* irq = nullptr;
 } interruptVector;
-Segment* chrROMBank0A = nullptr;
-Segment* chrROMBank0B = nullptr;
+Segment* chrROM = nullptr;
 
 //std::vector<Segment*> gAllSegments;
 
@@ -726,9 +831,9 @@ void createBasicSectionsAndSegments()
     // end up being under-full. The required granularities for
     // PRG and CHR are dictated by the `.nes` file format.
     //
-    gHeaderSection = gBuilder.addFileSection(1);
-    gPRGSection = gBuilder.addFileSection(16*1024);
-    gCHRSection = gBuilder.addFileSection(8*1024);
+    gHeaderSection = gBuilder.addFileSection("header", 1);
+    gPRGSection = gBuilder.addFileSection("prg", 16*1024);
+    gCHRSection = gBuilder.addFileSection("chr", 8*1024);
 
     //
     // Once sections have been created, we start creating
@@ -756,7 +861,7 @@ void createBasicSectionsAndSegments()
     // supplement the very small number of CPU registers), and
     // for any performance-critical global state for the application.
     //
-    zeroPageRAM = gBuilder.addRAMSegment(AddressSpace::CPU, 0x0000, 0x100);
+    zeroPageRAM = gBuilder.addRAMSegment("zp", AddressSpace::CPU, 0x0000, 0x100);
     //
     // The address range from 0x0100 to 0x01FF is special because
     // it holds the run-time stack. The 8-bit stack pointer register
@@ -765,13 +870,13 @@ void createBasicSectionsAndSegments()
     // application shouldn't store additional state in here unless
     // it really knows what it is doing.
     //
-    stackRAM = gBuilder.addRAMSegment(AddressSpace::CPU, 0x0100, 0x100);
+    stackRAM = gBuilder.addRAMSegment("stack", AddressSpace::CPU, 0x0100, 0x100);
     //
     // The remaining RAM is not given any special meaning by the
     // hardware, although software titles will often assign special
     // meanings to particular 256-byte-aligned pages.
     //
-    mainRAM = gBuilder.addRAMSegment(AddressSpace::CPU, 0x0200, 0x600);
+    mainRAM = gBuilder.addRAMSegment("ram", AddressSpace::CPU, 0x0200, 0x600);
 
     //
     // Segments that belong in the PRG or CHR ROM are added
@@ -793,18 +898,19 @@ void createBasicSectionsAndSegments()
     // at the expected offset in any bank that might be mapped
     // into an overlapping range.
     //
-    mainProgramROM = gPRGSection->addSegment(AddressSpace::CPU, 0x8000, 0x7FFA);
-    interruptVector.nmi = gPRGSection->addSegment(AddressSpace::CPU, 0x7FFA, 2);
-    interruptVector.reset = gPRGSection->addSegment(AddressSpace::CPU, 0x7FFC, 2);
-    interruptVector.irq = gPRGSection->addSegment(AddressSpace::CPU, 0x7FFE, 2);
+    mainProgramROM = gPRGSection->addSegment("prg", AddressSpace::CPU, 0x8000, 0x7FFA);
+
+    interruptVector.segment = gPRGSection->addSegment("interruptVector", AddressSpace::CPU, 0x7FFA, 6);
+    interruptVector.nmi = interruptVector.segment->addSymbol("nmi");
+    interruptVector.reset = interruptVector.segment->addSymbol("reset");
+    interruptVector.irq = interruptVector.segment->addSymbol("irq");
 
     //
     // For a simple NROM setup the CHR ROM can be seen as two banks,
     // each of 4K, corresponding to the "left" and "right" tilesets.
     //
 
-    chrROMBank0A = gCHRSection->addSegment(AddressSpace::PPU, 0x0000, 0x1000);
-    chrROMBank0B = gCHRSection->addSegment(AddressSpace::PPU, 0x1000, 0x1000);
+    chrROM = gCHRSection->addSegment("chr", AddressSpace::PPU, 0x0000, 0x2000);
 }
 
 void emitWaitUntilEndOfFrame(Function* f)
@@ -814,13 +920,16 @@ void emitWaitUntilEndOfFrame(Function* f)
     f->emitBPL(label);
 }
 
+void emitBackgroundInit(Function* f);
+
+
 void createInterruptHandlers()
 {
     // We define a trivial interrupt handler that just
     // does an RTI, which can then be used as our
     // temporary handler for NMI and IRQ.
     //
-    auto trivialHandler = new Function();
+    auto trivialHandler = new Function("trivialInterruptHandler");
     mainProgramROM->addSymbol(trivialHandler);
 
     trivialHandler->emitRTI();
@@ -830,7 +939,7 @@ void createInterruptHandlers()
     // a reset is triggered, and thus acts as kind of
     // our `main()` function.
     //
-    auto resetHandler = new Function();
+    auto resetHandler = new Function("resetHandler");
     mainProgramROM->addSymbol(resetHandler);
 
     //
@@ -920,6 +1029,8 @@ void createInterruptHandlers()
     resetHandler->emitLDA(0xbf);
     resetHandler->emitSTA(APU_4000);
 
+    emitBackgroundInit(resetHandler);
+
     auto foreverLabel = resetHandler->emitLabel();
     resetHandler->emitJMP(foreverLabel);
 
@@ -959,8 +1070,8 @@ void createHeaderSection()
     fileHeader.flags[0] = ((uint32_t(mapperID) & 0x0f) << 4) | (uint32_t(nametableArrangement) & 1);
     fileHeader.flags[1] = (uint32_t(mapperID) & 0xf0);
 
-    auto segment = new Segment(AddressSpace::File, 0, 16);
-    segment->addData(fileHeader);
+    auto segment = new Segment("header", AddressSpace::File, 0, 16);
+    segment->addData("header", fileHeader);
 
     gHeaderSection->addSegment(segment);
 }
@@ -972,16 +1083,261 @@ void writeOutputFile()
     fclose(fileStream);
 }
 
+int getPalletteIndexForTile(
+    int tableIndex,
+    int tileX,
+    int tileY,
+    int pixelX,
+    int pixelY)
+{
+    uint32_t bits = tileX + 16 * tileY + 256;
+
+    uint32_t bitIndex = 0;
+
+    if (pixelY >= 4)
+    {
+        bitIndex += 3;
+        pixelY = 7 - pixelY;
+    }
+    if (pixelX >= 4)
+    {
+        bitIndex += 2;
+        pixelX = 7 - pixelX;
+    }
+    if (tableIndex != 0)
+    {
+        pixelY = 3 - pixelY;
+    }
+    if (pixelX > pixelY)
+    {
+        bitIndex += 1;
+    }
+
+    bitIndex = (bitIndex & 0xF) * 2;
+    bits >>= bitIndex;
+    return bits & 0x3;
+}
+
+void fillInPatternTables()
+{
+    // two pattern tables
+    for (int tableIndex = 0; tableIndex < 2; ++tableIndex)
+    {
+        auto tableSymbol = chrROM->addSymbol("patternTable" + std::to_string(tableIndex));
+
+        // 16 by 16 tiles
+        for (int tileY = 0; tileY < 16; ++tileY)
+        for (int tileX = 0; tileX < 16; ++tileX)
+        {
+            // Each tile is 8x8 pixels, stored as 16 bytes.
+            // Each pixel is a 2-bit index into some palette,
+            // and the bits get split across two "planes"
+            // (in the sense of color planes), so the overall
+            // ordering is that you have 8 bytes for the
+            // plane that holds the least signifiant bit
+            // and 8 bytes for the plan that holds the
+            // most significant bit.
+            //
+            for (int plane = 0; plane < 2; ++plane)
+            {
+                // Within a plane, each row of pixels becomes
+                // a single byte.
+                //
+                for (int pixelY = 0; pixelY < 8; ++pixelY)
+                {
+                    uint8_t rowData = 0x00;
+
+                    // Each pixel within the row is one bit,
+                    // with the least significant bit being
+                    // the pixel with lowest X position.
+                    //
+                    for (int pixelX = 0; pixelX < 8; ++pixelX)
+                    {
+                        auto paletteIndex = getPalletteIndexForTile(
+                            tableIndex,
+                            tileX, tileY,
+                            pixelX, pixelY);
+
+                        if (paletteIndex & (1 << plane))
+                        {
+                            rowData |= (1 << pixelX);
+                        }
+                    }
+
+                    tableSymbol->addData(rowData);
+                }
+
+            }
+            // 
+            //
+            // each 8-pixel-wide row is stored in two consecutive bytes
+            //
+        }
+    }
+}
+
+Symbol* gNameTable = nullptr;
+
+void createNameTable()
+{
+    // We are going to create a block of memory that will be a static
+    // representation of what we want to store in the PPU name table.
+    //
+    auto nameTable = mainProgramROM->addSymbol("nameTable");
+    gNameTable = nameTable;
+
+    // A name table is 1024 bytes, and comprises:
+    //
+    // * A grid of 32x30 8-bit indices that tell the PPU what
+    //   graphics (from the chosen pattern table) to use for that tile.
+    //   These tiles are 8x8 pixels each.
+    //   This grid is encoded in the obvious row-major layout
+    //   one might assume/expect.
+    //
+    // * A second grid, the attribute table, determines what pallete
+    //   applies to each tile. Tiles are grouped into 4x4 tile (32x32 pixel)
+    //   blocks, and the attribute table is 64 bytes with one byte per 4x4 block
+    //   (in row-major order). That's enough storage for a 32x32 grid of
+    //   tiles, but the tile indices only cover 32x30.
+    //
+    //   Each 4x4 block is broken down into a grid of 2x2 tile (16x16 pixel)
+    //   "megatiles", and a byte in the attribute table uses two bits per
+    //   megatile to encode the index of the background pallete to use for
+    //   all the tiles in that megatile.
+    //
+    for (int tileY = 0; tileY < 30; ++tileY)
+    {
+        for (int tileX = 0; tileX < 32; ++tileX)
+        {
+            uint8_t tileIndex = uint8_t((tileX + tileY) & 0xFF);
+            nameTable->addData(tileIndex);
+        }
+    }
+
+    for (int blockY = 0; blockY < 8; ++blockY)
+    {
+        for (int blockX = 0; blockX < 8; ++blockX)
+        {
+            uint8_t blockData = 0;
+            for (int megaTileY = 0; megaTileY < 2; ++megaTileY)
+            {
+                for (int megaTileX = 0; megaTileX < 2; ++megaTileX)
+                {
+                    int fullMegaTileX = blockX * 2 + megaTileX;
+                    int fullMegaTileY = blockY * 2 + megaTileY;
+
+                    uint8_t paletteIndex = uint8_t((fullMegaTileX + fullMegaTileY) % 4);
+
+                    blockData = (blockData << 2) | paletteIndex;
+                }
+            }
+            nameTable->addData(blockData);
+        }
+    }
+}
+
+void emitPaletteInit(Function* f)
+{
+    // The palettes are stored in PPU RAM at 0x3F00-0x3F1F.
+    //
+    // Each palette is 4 one-byte entries, and each entry
+    // is an index into the table of 64 colors that the
+    // PPU provides (only a subset of which are usable
+    // and interesting...).
+    //
+    // There are four palettes for backgrounds, and
+    // four for sprites.
+    //
+    static const int kPaletteBytes = 32;
+
+    // Let's create a symbol that will represent the pallettes
+    // we want to initialize to.
+    //
+    uint8_t initialPalette[kPaletteBytes] =
+    {
+        0x0F, 0x00, 0x10, 0x20,
+        0x0F, 0x00, 0x10, 0x20,
+        0x0F, 0x00, 0x10, 0x20,
+        0x0F, 0x00, 0x10, 0x20,
+
+        0x0F, 0x00, 0x10, 0x20,
+        0x0F, 0x00, 0x10, 0x20,
+        0x0F, 0x00, 0x10, 0x20,
+        0x0F, 0x00, 0x10, 0x20,
+    };
+    //
+    // The loop below is going to traverse through our
+    // memory symbol *backwards*, so we'll actually write
+    // the data out in the opposite order from how it
+    // appears in the array there.
+    //
+    auto paletteData = mainProgramROM->addSymbol("paletteData");
+    for (int i = 0; i < kPaletteBytes; ++i)
+    {
+        uint8_t data = initialPalette[(kPaletteBytes-1) - i];
+        paletteData->addData(data);
+    }
+
+    // Writes to the palettes are similar to any other
+    // writes to PPU memory from the CPU: we need to
+    // use two writes to `PPU_ADDR` to set 16-bit address
+    // we want to write to, and then a sequence of
+    // writes to `PPU_DATA` to actually output data.
+    // Each write to `PPU_DATA` causes an auto-increment,
+    // where the amount to increment by is given by
+    // the settings in `PPU_CTRL`.
+    //
+
+    //
+    // TODO: ensure state is consistent by reading `PPU_STATUS`,
+    // and then also writing to `PPU_CTRL` to ensure that the
+    // increment mode is set to 1-byte-per-write.
+    //
+
+    // Write to `PPU_ADDR` to set the initial destination
+    // address to 0x3F00.
+    //
+    f->emitLDA(0x3F);
+    f->emitSTA(PPU_ADDR);
+    f->emitLDA(0x00);
+    f->emitSTA(PPU_ADDR);
+
+    f->emitLDX((uint8_t)kPaletteBytes);
+
+    auto loop = f->emitLabel();
+    f->emitLDA(paletteData, X, -1);
+    f->emitSTA(PPU_DATA);
+    f->emitDEX();
+    f->emitBNE(loop);
+}
+
+void emitBackgroundInit(Function* f)
+{
+    auto nameTable = gNameTable;
+
+    // We basically want to write all 1024 bytes
+    // from `nameTable` to the PPU name table memory
+    // we plan to use.
+    //
+    // For simplicity, we'll use the name table at PPU address
+    // 0x2000.
+    //
+    // Before anybody is likely to see the background,
+    // though, we'll need to set up the background palettes.
+    //
+    emitPaletteInit(f);
+
+}
 
 int main(int argc, char** argv)
 {
     createBasicSectionsAndSegments();
 
-
-    // TODO: next we need to create a simple interrupt handling
-    // function and then store its address into the interrupt
-    // table.
     createInterruptHandlers();
+
+    fillInPatternTables();
+
+    createNameTable();
 
     createHeaderSection();
 
