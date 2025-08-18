@@ -1662,13 +1662,19 @@ void emitBackgroundInit(Function* f)
     }
 
 
+    f->emitLDA(PPU_MASK_BACKGROUND_LAYER_ENABLED);
+    f->emitSTA(PPU_MASK);
 
+    f->emitLDA(0x80);
+    f->emitSTA(PPU_CTRL);
 
     //
     // TODO: once we've initialized that memory, we should
     // in theory be able to toggle the PPU status so that
     // it starts displaying that stuff...
     //
+
+
 
 }
 
