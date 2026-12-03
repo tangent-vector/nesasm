@@ -8,6 +8,7 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <string>
@@ -1354,11 +1355,18 @@ void createHeaderSection()
     gHeaderSection->addSegment(segment);
 }
 
-void writeOutputFile()
+int writeOutputFile()
 {
     FILE* fileStream = fopen("output.nes", "wb");
+    if (!fileStream)
+    {
+        perror("Could not open output.nes");
+        return EXIT_FAILURE;
+    }
+
     gBuilder.writeTo(fileStream);
     fclose(fileStream);
+    return EXIT_SUCCESS;
 }
 
 int getPalletteIndexForTile(
@@ -1692,7 +1700,5 @@ int main(int argc, char** argv)
 
     computeFinalAddresses();
 
-    writeOutputFile();
-
-    return 0;
+    return writeOutputFile();
 }
