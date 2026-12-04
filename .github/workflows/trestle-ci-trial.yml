@@ -1,0 +1,16 @@
+name: Trestle CI trial
+on:
+  push:
+    branches:
+      - 'trestle-ci-trial/**'
+permissions: {}
+jobs:
+  marker:
+    name: Trial marker
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo 'This workflow is restricted to the disposable trial branches.'
+      - if: contains(github.event.head_commit.message, '[trestle-ci-fail]')
+        run: |
+          echo 'The deliberate Trestle CI failure marker is present.'
+          exit 1
