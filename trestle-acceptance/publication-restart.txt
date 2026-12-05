@@ -1,0 +1,1 @@
+publication_restart=ready-before-first-write
